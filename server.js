@@ -608,6 +608,30 @@ function mirrorPaymentRequiredIntoBody(req, res, next) {
   next();
 }
 
+// Examples are fixed public fixtures. Never echo request data into discovery.
+const exampleBody = (properties, required, example, extra = {}) => ({
+  schema: { type: 'object', properties, required, ...extra }, example
+});
+const nonempty = {type:'string',minLength:1,pattern:'\\S'};
+const listOfStrings = {type:'array',items:{type:'string'},minItems:1};
+const jobText = exampleBody({text:{...nonempty,maxLength:500000}},['text'],{text:'Packing list received. Verify the total.'});
+const sampleBodies = {
+  '/v1/text/metrics':jobText,
+  '/v1/text/keywords':jobText,
+  '/v1/text/extract':exampleBody(jobText.schema.properties,['text'],{text:'Contact orders@example.org for the packing list.'}),
+  '/v1/text/dedupe':exampleBody({items:listOfStrings,text:nonempty,caseSensitive:{type:'boolean',default:true}},[],{items:['INV-7','inv-7','INV-8'],caseSensitive:false},{anyOf:[{required:['items']},{required:['text']}]}),
+  '/v1/url/normalize':exampleBody({urls:{...listOfStrings,maxItems:1000},url:nonempty},[],{urls:['example.org','https://example.org/catalog']},{anyOf:[{required:['url']},{required:['urls']}]}),
+  '/v1/data/csv-to-json':exampleBody({csv:{...nonempty,maxLength:1000000}},['csv'],{csv:'item,quantity\\nlining,460\\ntaffeta,300'}),
+  '/v1/data/json-validate':exampleBody({json:{description:'JSON text or a parsed JSON value'}},['json'],{json:'{"quantity":460}'}),
+  '/v1/market/crypto-price':exampleBody({id:nonempty},['id'],{id:'bitcoin'})
+};
+app.use((req,res,next)=>{
+  if (['/','/openapi.json','/.well-known/x402','/llms.txt','/skill.md'].includes(req.path)){
+    const path=req.path;
+    res.once('finish',()=>console.log('Discovery request:',JSON.stringify({path,status:res.statusCode})));
+  }
+  next();
+});
 app.use(mirrorPaymentRequiredIntoBody);
 app.use(paymentMiddleware(paidRoutes, resourceServer));
 
@@ -705,7 +729,13 @@ app.get('/llms.txt', function(_req, res) {
 - [Nevermined payments](/integrations/nevermined.md): Stablecoin/x402 buyer instructions.
 - [Enterprise procurement](/enterprise): Bulk workload and procurement information.
 
-Low-friction paid canaries:
+Example requests for data processing (JSON POST, Base USDC):
+- /v1/data/csv-to-json — $0.002 — {"csv":"item,quantity\\nlining,460\\ntaffeta,300"}
+- /v1/text/dedupe — $0.002 — {"items":["INV-7","inv-7","INV-8"],"caseSensitive":false}
+- /v1/url/normalize — $0.002 — {"urls":["example.org","https://example.org/catalog"]}
+Read the 402 quote before authorizing payment. No API key is needed for these routes.
+
+Network and price checks:
 - GET or POST /v1/base/network-status — $0.005 USDC — live Base mainnet block height, gas price and chain ID.
 - POST /v1/market/crypto-price — $0.01 USDC — live USD crypto spot price.
 
@@ -856,6 +886,9 @@ app.get('/', function(_req, res) {
     discovery: '/.well-known/x402',
     pricePerSuccessfulExecutionUsd: PRICE_PER_EXECUTION_USD,
     dailyAgentTargetUsd: DAILY_TARGET_USD,
+    pricing: 'Per route. See /.well-known/x402 for prices and confirm the 402 quote before paying.',
+    capacityNote: 'Population, queues and dollar targets are configured goals, not users or sales. The legacy $1 field is a target unit, not a universal rate.',
+    examples: '/openapi.json',
     accountingBasis: 'successful x402 settlement only'
   });
 });
@@ -1440,12 +1473,13 @@ app.get('/openapi.json', function(req, res) {
     paths[item.path][method] = {
       summary: item.description,
       description: 'x402-paid endpoint. Price: ' + item.price + ' USDC on Base.',
-      ...(method === 'get' ? {} : {
+      operationId: method + '_' + item.path.slice(1).replace(/[^a-zA-Z0-9]+/g,'_'),
+      ...(method === 'get' || item.path === '/v1/base/network-status' ? {} : {
         requestBody: {
           required: true,
           content: {
             'application/json': {
-              schema: { type: 'object', additionalProperties: true }
+              ...(sampleBodies[item.path] || {schema:{type:'object',additionalProperties:true}})
             }
           }
         }
@@ -1470,7 +1504,7 @@ app.get('/openapi.json', function(req, res) {
     info: {
       title: '50M Agent Utility Gateway',
       version: '1.0.0',
-      description: 'x402-paid data, security, market-data and dynamic swarm services. Each confirmed $1 of Base-USDC settlement fills one of 50,000,000 daily earning slots.'
+      description: 'Pay per request in Base USDC. Read the operation example and the HTTP 402 quote before paying. Only confirmed settlements count as revenue.'
     },
     servers: [{ url: protocol + '://' + host }],
     paths: paths
@@ -2110,7 +2144,7 @@ app.listen(PORT, '0.0.0.0', function() {
   // Directory registrations are intentionally not repeated on every restart.
   // Existing verified listings remain active; repeated submissions trigger
   // marketplace probe backoff and rate limits.
-  {
+  if (process.env.REFRESH_ALL_MARKET_LISTINGS === '1') {
     setTimeout(() => {
       submitToPayApi().catch(error => console.error('PayAPI live submission failed:', error instanceof Error ? error.message : String(error)));
     }, 800);

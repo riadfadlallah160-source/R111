@@ -1,0 +1,32 @@
+name: Submit three-way match to 402 Index once
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/list-three-way.yml']
+permissions: {}
+jobs:
+  register:
+    if: github.event.head_commit.message == 'Submit verified three-way match for 402 Index review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Submit public product metadata and example only
+        run: |
+          python3 - <<'PY'
+          import urllib.request as u, json, urllib.error
+          host = 'https://fifty-million-agent-gateway.onrender.com'
+          endpoint=host+'/v1/data/three-way-match'
+          sample=json.load(u.urlopen(host+'/examples/three-way-match', timeout=30))
+          assert sample['endpoint']==endpoint and sample['response']['aboveBasisMinor']==45000
+          listing=dict(url=endpoint,name='Black Swan Three-Way Invoice Match',protocol='x402',http_method='POST',
+            probe_body=json.dumps(sample['request']),price_usd=10,payment_asset='USDC',payment_network='Base',
+            category='finance',provider='50M Agent Utility Gateway',
+            description='Compare purchase orders, receipts and supplier invoices by line ID. Flag missing orders, price differences, unreceived quantities and excess billing. JSON and CSV report for up to 10000 combined rows per batch.')
+          request=u.Request('https://402index.io/api/v1/register',data=json.dumps(listing).encode(),headers={'Content-Type':'application/json','User-Agent':'BlackSwan-Provider/1.0'})
+          try:
+              with u.urlopen(request,timeout=40) as r:
+                  print('Directory status',r.status,repr(r.read(500)))
+          except urllib.error.HTTPError as e:
+              print('Directory status',e.code,repr(e.read(500)))
+              raise
+          PY

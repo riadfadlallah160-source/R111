@@ -386,7 +386,108 @@ function reconcile(body) {
 }
 const matchOutput = reconcile(matchExample);
 
+
+// Compare complete, single-currency PO snapshots; never initiate payments.
+const auditPath = '/v1/data/three-way-match';
+const auditTitle = 'Three-way match for purchase orders, receipts and invoices. $10 USDC per batch, 10000 combined lines. JSON and CSV exception report.';
+const auditFields = {
+  orders:['poLine','ordered','unitMinor'],
+  receipts:['poLine','receiptLine','received'],
+  invoices:['poLine','invoiceLine','billed','unitMinor']
+};
+const auditSchema = {
+  type:'object',additionalProperties:false,required:['currency',...Object.keys(auditFields)],
+  properties:{currency:{type:'string',pattern:'^[A-Z]{3}$'}}
+};
+for (const [key,fields] of Object.entries(auditFields)) {
+  const properties = Object.fromEntries(fields.map(name=>[name,name.endsWith('Line') ?
+    {type:'string',pattern:'^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$',maxLength:64} :
+    {type:'integer',minimum:1,maximum:1000000000}]));
+  auditSchema.properties[key]={type:'array',maxItems:10000,minItems:key==='receipts'?0:1,
+    items:{type:'object',properties,required:fields,additionalProperties:false}};
+}
+const auditSample = {
+  currency:'USD',
+  orders:[{poLine:'PO1.1',ordered:100,unitMinor:2500},{poLine:'PO2.1',ordered:20,unitMinor:5000}],
+  receipts:[{poLine:'PO1.1',receiptLine:'R1.1',received:60},{poLine:'PO1.1',receiptLine:'R2.1',received:30},{poLine:'PO2.1',receiptLine:'R3.1',received:20}],
+  invoices:[{poLine:'PO1.1',invoiceLine:'I1.1',billed:100,unitMinor:2700},{poLine:'PO2.1',invoiceLine:'I2.1',billed:20,unitMinor:5000}]
+};
+function auditBatch(input) {
+  const fail=msg=>{throw new TypeError(msg)};
+  if(typeof input?.currency!=='string'||!/^[A-Z]{3}$/.test(input.currency)||Object.keys(input).length!==4)
+    fail('Provide only currency, orders, receipts and invoices.');
+  let count=0;
+  const groups=new Map();
+  const safe=n=>{if(!Number.isSafeInteger(n))fail('Amount or total exceeds safe integer range. Split by PO.');return n};
+  for(const [key,fields] of Object.entries(auditFields)){
+    const rows=input[key], ids=new Set();
+    if(!Array.isArray(rows)||(!rows.length&&key!=='receipts')||(count+=rows.length)>10000)
+      fail('Require orders, receipts and invoices arrays. Only receipts may be empty. Maximum 10000 rows combined.');
+    for(const [index,row] of rows.entries()){
+      const at=key+'['+index+']';
+      if(!row||Object.keys(row).length!==fields.length)fail('Unexpected row shape at '+at);
+      for(const f of fields){
+        const value=row[f];
+        if(f.endsWith('Line') ? (typeof value!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$/.test(value)) :
+          (!Number.isInteger(value)||value<1||value>1000000000)) fail('Invalid '+f+' at '+at);
+      }
+      const id=row.invoiceLine||row.receiptLine||row.poLine;
+      if(ids.has(id))fail('Duplicate line ID at '+at);
+      ids.add(id);
+      const k=row.poLine;
+      if(!groups.has(k))groups.set(k,{poLine:k,ordered:0,received:0,billed:0,unitMinor:null,invoicedMinor:0,priceDifferences:[],invoiceLines:[],receiptLines:[]});
+      const g=groups.get(k);
+      if(key==='orders'){g.ordered=row.ordered;g.unitMinor=row.unitMinor}
+      if(key==='receipts'){g.received+=row.received;g.receiptLines.push(id)}
+      if(key==='invoices'){
+        g.billed+=row.billed;
+        g.invoicedMinor=safe(g.invoicedMinor+safe(row.billed*row.unitMinor));
+        g.invoiceLines.push(id);
+        if(g.unitMinor!==null&&row.unitMinor!==g.unitMinor)
+          g.priceDifferences.push({invoiceLine:id,unitMinor:row.unitMinor,billed:row.billed});
+      }
+    }
+  }
+  const lines=[];
+  let totalMinor=0,aboveBasisMinor=0,unknownOrderMinor=0,flagged=0;
+  const csv=['poLine,ordered,received,billed,unitMinor,invoicedMinor,basisMinor,aboveBasisMinor,flags,invoiceLines,receiptLines'];
+  for(const g of groups.values()){
+    const flags=[];
+    if(g.unitMinor===null)flags.push('MISSING_ORDER');
+    else{
+      if(g.received>g.ordered)flags.push('OVER_RECEIPT');
+      if(g.billed>g.ordered)flags.push('OVER_ORDER');
+      if(g.priceDifferences.length)flags.push('PRICE_VARIANCE');
+    }
+    if(g.billed>g.received)flags.push('UNRECEIVED_BILLING');
+    if(g.received>g.billed)flags.push('RECEIVED_NOT_BILLED');
+    if(flags.length)flagged++;
+    totalMinor=safe(totalMinor+g.invoicedMinor);
+    const basis=g.unitMinor===null?null:safe(Math.min(g.billed,g.received,g.ordered)*g.unitMinor);
+    const above=basis===null?null:Math.max(0,g.invoicedMinor-basis);
+    if(above===null)unknownOrderMinor+=g.invoicedMinor;else aboveBasisMinor+=above;
+    lines.push({...g,basisMinor:basis,aboveBasisMinor:above,flags});
+    csv.push([g.poLine,g.ordered,g.received,g.billed,g.unitMinor,g.invoicedMinor,basis,above,flags.join('|'),g.invoiceLines.join('|'),g.receiptLines.join('|')].join(','));
+  }
+  return {currency:input.currency,poLines:lines.length,flagged,totalMinor,aboveBasisMinor,unknownOrderMinor,
+    note:'Review only. Basis = lesser of ordered, received and billed units times PO unit price. Variances net within each PO line. Missing orders are separate. Not proof of loss.',
+    lines,csv:csv.join('\r\n')};
+}
+const auditResult=auditBatch(auditSample);
+const auditDemo={
+  method:'POST',endpoint:PUBLIC_BASE+auditPath,price:'10 USDC on Base via x402 per valid batch',
+  limits:'4 MB JSON, 10000 total rows. Include all receipts and invoices to date for each PO line. One currency and consistent units per line. Positive integer quantities and unit prices in minor units. Exclude taxes, freight, returns and credits. No names, banking data or personal data.',
+  ids:'Use unique, opaque line IDs for each array. Reuse the exact same poLine to join rows. Include vendor and document scope in each ID to prevent collisions. Duplicate IDs are rejected.',
+  request:auditSample,response:auditResult
+};
+
 const paidRoutes = {
+  ['POST '+auditPath]: {
+    accepts:[{scheme:'exact',price:'$10',network:NETWORK,payTo:PAY_TO}],
+    description:auditTitle,mimeType:'application/json',resource:PUBLIC_BASE+auditPath,
+    extensions:declareDiscoveryExtension({bodyType:'json',input:auditSample,inputSchema:auditSchema,
+      output:{example:auditResult,schema:{type:'object',additionalProperties:true}}})
+  },
   ['POST '+matchPath]: {
     accepts:[{scheme:'exact',price:'$1',network:NETWORK,payTo:PAY_TO}],
     description:matchDescription, mimeType:'application/json', resource:PUBLIC_BASE+matchPath,
@@ -680,6 +781,7 @@ const nonempty = {type:'string',minLength:1,pattern:'\\S'};
 const listOfStrings = {type:'array',items:{type:'string'},minItems:1};
 const jobText = exampleBody({text:{...nonempty,maxLength:500000}},['text'],{text:'Packing list received. Verify the total.'});
 const sampleBodies = {
+  [auditPath]:{schema:auditSchema,example:auditSample},
   [matchPath]:{schema:matchSchema,example:matchExample},
   '/v1/text/metrics':jobText,
   '/v1/text/keywords':jobText,
@@ -699,6 +801,29 @@ app.use((req,res,next)=>{
 });
 app.use(mirrorPaymentRequiredIntoBody);
 app.use(paymentMiddleware(paidRoutes, resourceServer));
+
+app.get('/examples/three-way-match',(_req,res)=>res.json(auditDemo));
+app.get('/invoice-check',(_req,res)=>{
+  res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Three-way invoice matching | Black Swan</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f3f4ee;color:#142e29;font:17px/1.5 system-ui}main{max-width:850px;padding:5vw 5%;margin:auto}header{font-weight:800;letter-spacing:2px;font-size:13px}h1{font:normal clamp(36px,6vw,63px)/1.02 Georgia;letter-spacing:-1px}section{padding:24px;background:white;border:1px solid #cfd9d0;border-radius:16px;margin:22px 0}b{font-size:31px}small{display:block;font-size:14px;color:#455e57}a{color:#065b4d}a.btn{display:inline-block;color:white;background:#095442;padding:12px 16px;border-radius:9px;text-decoration:none;margin:6px 10px 6px 0}code{overflow-wrap:anywhere}table{width:100%;text-align:left;border-collapse:collapse;font-size:15px}td,th{padding:9px 2px;border-bottom:1px solid #e2e9e1}th:last-child,td:last-child{text-align:right}</style>
+<main><header>BLACK SWAN &nbsp; / &nbsp; ACCOUNTS PAYABLE</header>
+<h1>Did you get everything you were billed for?</h1>
+<p>Compare purchase orders, receipts and invoices in one API call. Get a CSV for your team and structured JSON for your software.</p>
+<section><small>WORKED EXAMPLE &nbsp; / &nbsp; USD</small><b>$450 to review</b>
+<p>A supplier billed 100 units at $27 each. The order says $25 and two deliveries total 90 units.</p>
+<table><tr><th>Check</th><th>Calculation</th><th>Amount</th></tr><tr><td>Invoice</td><td>100 × $27</td><td>$2,700</td></tr><tr><td>Received at PO price</td><td>90 × $25</td><td>$2,250</td></tr><tr><td>Difference</td><td>$270 + $180</td><td>$450</td></tr></table>
+<p>Check the delivery note for 10 units and confirm the $2 price change on the other 90. A late receipt or approved revision could explain either difference.</p>
+<a class="btn" href="/examples/three-way-match.csv">Download sample CSV</a><a href="/examples/three-way-match">Inspect both sample orders in JSON</a></section>
+<h2>10 USDC per batch</h2><p>Up to 10,000 combined rows or 4 MB, whichever comes first. Use one currency, whole quantities and pre-tax unit prices in minor units. Use opaque line IDs only. Omit personal and banking details. No PDF uploads, refunds or tax calculations.</p>
+<p>For developers using x402 on Base. Send the example request body to <code>POST /v1/data/three-way-match</code> without payment first. Review the 402 quote before authorizing a paid request. This page never signs or pays.</p>
+<a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
+});
+app.get('/examples/three-way-match.csv',(_req,res)=>res.attachment('example-orders.csv').type('text/csv').send(auditResult.csv));
+app.post(auditPath,(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{return res.json(auditBatch(req.body))}
+  catch(e){if(e instanceof TypeError)return res.status(400).json({error:e.message});throw e}
+});
 
 app.get('/examples/reconcile', (_req,res) => res.json({
   endpoint:PUBLIC_BASE+matchPath, method:'POST', price:'1 USDC per batch via x402 on Base',
@@ -820,6 +945,7 @@ High-value paid work:
 - POST /v1/security/vulnerability-intel — $1 USDC.
 - POST /v1/security/static-analysis — $1 USDC.
 - POST /v1/security/pii-scan — $1 USDC.
+- POST /v1/data/three-way-match — $10 per batch for PO, receipt and invoice checks. See /examples/three-way-match for a free request and CSV report.
 - POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile — $1 USDC.
 - POST /v1/web/analyze — $1 USDC.
@@ -874,6 +1000,7 @@ $1 per successful work unit. A batch with N valid jobs requires exactly $N.
 - POST /v1/security/vulnerability-intel
 - POST /v1/security/static-analysis
 - POST /v1/security/pii-scan
+- POST /v1/data/three-way-match — $10 per batch for PO, receipt and invoice checks. See /examples/three-way-match for a free request and CSV report.
 - POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile
 - POST /v1/web/analyze
@@ -923,6 +1050,7 @@ Send 1 to 5,000 independent jobs. Dynamic price is exactly $1 USDC per job. Supp
 - POST /v1/security/static-analysis
 - POST /v1/security/pii-scan
 - POST /v1/web/analyze
+- POST /v1/data/three-way-match — $10 per batch for PO, receipt and invoice checks. See /examples/three-way-match for a free request and CSV report.
 - POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile
 - POST /v1/slot/run
@@ -968,6 +1096,7 @@ app.get('/', function(_req, res) {
     pricing: 'Per route. See /.well-known/x402 for prices and confirm the 402 quote before paying.',
     capacityNote: 'Population, queues and dollar targets are configured goals, not users or sales. The legacy $1 field is a target unit, not a universal rate.',
     examples: '/openapi.json',
+    threeWayMatch: '/invoice-check',
     reconciliationExample: '/examples/reconcile',
     accountingBasis: 'successful x402 settlement only'
   });
@@ -1513,7 +1642,7 @@ registerIntelHandlers(app, assignment);
 registerWebHandlers(app, assignment);
 registerEnterpriseRoutes(app);
 registerMicrosoftMarketplaceRoutes(app);
-registerMcpRoutes(app);
+registerMcpRoutes(app, auditDemo);
 
 const routeMeta = Object.entries(paidRoutes).map(function(entry) {
   const parts = entry[0].split(' ');
@@ -1566,8 +1695,8 @@ app.get('/openapi.json', function(req, res) {
         }
       }),
       responses: {
-        '200': { description: 'Paid result', ...(item.path===matchPath ? {content:{'application/json':{example:matchOutput}}} : {}) },
-        ...(item.path===matchPath ? {'400':{description:'Invalid batch or duplicate ID'}} : {}),
+        '200': { description: 'Paid result', ...(item.path===auditPath ? {content:{'application/json':{example:auditResult}}} : {}), ...(item.path===matchPath ? {content:{'application/json':{example:matchOutput}}} : {}) },
+        ...([matchPath,auditPath].includes(item.path) ? {'400':{description:'Invalid batch or duplicate ID'}} : {}),
         '402': { description: 'x402 Payment Required' }
       },
       'x-payment-info': {

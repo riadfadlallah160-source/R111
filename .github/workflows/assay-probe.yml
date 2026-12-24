@@ -20,11 +20,7 @@ jobs:
           set -u
           mkdir -p runtime/assay
           service="https://fifty-million-agent-gateway.onrender.com/v1/web/page-to-markdown"
-          encoded=$(python - <<'PY'
-import urllib.parse
-print(urllib.parse.quote("https://fifty-million-agent-gateway.onrender.com/v1/web/page-to-markdown", safe=""))
-PY
-)
+          encoded=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$service")
           curl -L -sS --max-time 30 "https://assay.nominal-labs.com/tier/$encoded" > runtime/assay/tier.json || true
           curl -L -sS --max-time 30 "https://assay.nominal-labs.com/SKILL.md" > runtime/assay/skill.md || true
           curl -L -sS --max-time 30 "https://assay.nominal-labs.com/leaderboard" > runtime/assay/leaderboard.txt || true

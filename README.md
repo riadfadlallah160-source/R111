@@ -1,12 +1,32 @@
-# 50M Agent Utility Gateway
+# Black Swan | Invoice checks for purchasing teams
 
-Production x402-paid API gateway for 50,000,000 internal logical agent slots.
+[View a worked example](https://fifty-million-agent-gateway.onrender.com/invoice-check) · [Download an example CSV](https://fifty-million-agent-gateway.onrender.com/examples/three-way-match.csv) · [OpenAPI](https://fifty-million-agent-gateway.onrender.com/openapi.json)
 
-- Settlement: Base mainnet USDC
-- Pay-to: 0xf744573cdfFC211163c11c0a31730851Da78f708
-- Facilitator: OpenX402
-- Seller API keys: none
-- Discovery: /.well-known/x402
-- OpenAPI: /openapi.json
+A vendor invoices 100 units at $27. The purchase order says $25 and the receiving team has logged 90 units. The report flags $450 for review, split between $270 of unconfirmed quantity and $180 of price variance on received units. Check delivery records and approved changes before drawing conclusions.
 
-Paid endpoints are deterministic utilities priced from $0.001 to $0.002 per request. The receiving wallet private key is never required by this server.
+| Task | Price per batch on Base | Request and response |
+| --- | ---: | --- |
+| Match purchase orders, receipts and invoices | 10 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/three-way-match) |
+| Match invoices to payments | 1 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/reconcile) |
+
+## Try an unsigned quote
+
+The following commands use only sample data. Expect HTTP 402. No wallet or payment is needed to view a quote.
+
+```sh
+host=https://fifty-million-agent-gateway.onrender.com
+curl -fsS "$host/examples/three-way-match" | jq '.request' > example-orders.json
+curl -i -H 'Content-Type: application/json' --data-binary @example-orders.json "$host/v1/data/three-way-match"
+```
+
+Use an x402 client to review the exact price, asset and recipient before authorizing a paid call. Never send wallet keys or bank details. MCP clients can call `invoice_match_example` with no arguments at [the gateway](https://fifty-million-agent-gateway.onrender.com/mcp) for a free fixed example.
+
+For three-way matching, send complete records for each purchase order line. Use one currency per batch, positive whole quantities, prices in minor units and consistent units of measure. Keep identifiers opaque and unique within each document type. Exclude credits, taxes, refunds and freight. Limit each request to 10,000 combined rows and 4 MB. This service compares supplied records. It does not approve invoices or move supplier funds.
+
+## 50M Agent Utility Gateway
+
+[View all routes and prices](https://fifty-million-agent-gateway.onrender.com/.well-known/x402). The name refers to internal logical slots. Usage and sales are measured separately.
+
+- Network — Base mainnet USDC
+- Pay-to — 0xf744573cdfFC211163c11c0a31730851Da78f708
+- Facilitator — PayAI

@@ -9,6 +9,12 @@ A vendor invoices 100 units at $27. The purchase order says $25 and the receivin
 | Match purchase orders, receipts and invoices | 10 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/three-way-match) |
 | Match invoices to payments | 1 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/reconcile) |
 
+## Compare bank and ledger CSV files offline
+
+A ledger entry of $800 can match two bank entries of $500 and $300 in total. Ledger Match flags the repeated reference so you can verify the split. Compare up to 10,000 rows per file on a desktop and export exceptions with source row numbers. Both files need shared references and a single signed amount column.
+
+[Try three sample statements](https://black-swan-quote-engine.onrender.com/ledger-match.html) · [Get the one-time download on Selar](https://selar.com/f887qzh873?utm_source=github&utm_medium=readme)
+
 ## Try an unsigned quote
 
 The following commands use only sample data. Expect HTTP 402. No wallet or payment is needed to view a quote.

@@ -191,13 +191,18 @@ async function callTool(name, args) {
   return errorResult('Unknown tool: ' + name);
 }
 
-export function registerMcpRoutes(app) {
+export function registerMcpRoutes(app, auditDemo) {
+  const preview = 'invoice_match_example';
+  const catalog = auditDemo ? [...tools, {
+    name:preview, description:'Free fixed example of matching purchase orders, receipts and supplier invoices. Returns a sample CSV, the request format and the 10 USDC per batch API URL. No uploads, no payments.',
+    inputSchema:{type:'object',properties:{},additionalProperties:false}
+  }] : tools;
   app.get('/mcp', (_req, res) => {
     res.json({
       name: '50M Swarm MCP',
       transport: 'streamable-http-jsonrpc',
       endpoint: '/mcp',
-      tools: tools.map(t => t.name)
+      tools: catalog.map(t => t.name)
     });
   });
 
@@ -228,14 +233,16 @@ export function registerMcpRoutes(app) {
     }
 
     if (method === 'tools/list') {
-      return res.json({ jsonrpc: '2.0', id, result: { tools } });
+      return res.json({ jsonrpc: '2.0', id, result: { tools:catalog } });
     }
 
     if (method === 'tools/call') {
       try {
         const name = String(request?.params?.name || '');
         const args = request?.params?.arguments || {};
-        const result = await callTool(name, args);
+        const result = name === preview && auditDemo
+          ? (Object.keys(args).length ? errorResult('Example only. No input accepted.') : jsonResult(auditDemo))
+          : await callTool(name, args);
         return res.json({ jsonrpc: '2.0', id, result });
       } catch (error) {
         return res.json({

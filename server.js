@@ -221,7 +221,7 @@ async function runAuthorizedWelcomeClaimOnce() {
     console.log('Clawlancer welcome claim error:', String(err && err.message || err));
   }
 }
-setTimeout(runAuthorizedWelcomeClaimOnce, 2500);
+if (process.env.RUN_CLAWLANCER_WALLET_REPAIR_ON_BOOT === '1') setTimeout(runAuthorizedWelcomeClaimOnce, 2500);
 
 const PORT = Number(process.env.PORT || 3000);
 const PAY_TO = '0xf744573cdfFC211163c11c0a31730851Da78f708';
@@ -328,7 +328,71 @@ resourceServer.onAfterSettle(async ({ result, requirements, phase }) => {
   }
 });
 
+// Reconcile a single currency per request. Use opaque IDs, never bank details.
+const matchPath = '/v1/data/reconcile';
+const matchDescription = 'Match invoices to split payments by exact invoice ID. Report open balances, overpayments and unallocated receipts. One currency, up to 10,000 rows total, $1 per batch.';
+const matchId = { type:'string', minLength:1, maxLength:80, pattern:'^[A-Za-z0-9_.:/-]+$' };
+function matchRows(payment) {
+  const properties = { invoiceId:matchId, amountMinor:{type:'integer',minimum:1,maximum:900000000000} };
+  if (payment) properties.paymentId = matchId;
+  return { type:'array', minItems:payment ? 0 : 1, maxItems:10000,
+    items:{type:'object',additionalProperties:false,properties,required:Object.keys(properties)} };
+}
+const matchSchema = {
+  type:'object', additionalProperties:false, required:['currency','invoices','payments'],
+  properties:{currency:{type:'string',pattern:'^[A-Z]{3}$'},invoices:matchRows(false),payments:matchRows(true)}
+};
+const matchExample = {currency:'USD',
+  invoices:[{invoiceId:'A',amountMinor:10000},{invoiceId:'B',amountMinor:5000}],
+  payments:[{invoiceId:'A',paymentId:'P1',amountMinor:7500},{invoiceId:'B',paymentId:'P2',amountMinor:5500},{invoiceId:'C',paymentId:'P3',amountMinor:2000}]};
+function reconcile(body) {
+  const {currency,invoices,payments} = body || {};
+  const reject = message => { throw new TypeError(message); };
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) ||
+      !Array.isArray(invoices) || !Array.isArray(payments) || !invoices.length ||
+      invoices.length + payments.length > 10000 || Object.keys(body).length !== 3)
+    reject('Supply currency, invoices and payments only. Require 1+ invoices and at most 10000 combined rows.');
+  const validId = x => typeof x === 'string' && x.length <= 80 && /^[A-Za-z0-9_.:/-]+$/.test(x);
+  const ledger = new Map(), seen = new Set(), unmatched = [];
+  let billedMinor=0, receivedMinor=0, unallocatedMinor=0, outstandingMinor=0, excessMinor=0;
+  for (const group of ['invoices','payments']) {
+    const payment = group === 'payments';
+    for (const [i,row] of body[group].entries()) {
+      const {invoiceId,paymentId,amountMinor} = row || {};
+      if (!validId(invoiceId) || !Number.isSafeInteger(amountMinor) || amountMinor < 1 ||
+          amountMinor > 900000000000 || Object.keys(row).length !== (payment ? 3 : 2) ||
+          (payment && !validId(paymentId))) reject('Invalid row at '+group+'['+i+']');
+      if (!payment) {
+        if (ledger.has(invoiceId)) reject('Duplicate invoiceId at invoices['+i+']');
+        ledger.set(invoiceId,{invoiceId,billedMinor:amountMinor,paidMinor:0});
+        billedMinor += amountMinor;
+      } else {
+        if (seen.has(paymentId)) reject('Duplicate paymentId at payments['+i+']');
+        seen.add(paymentId);
+        receivedMinor += amountMinor;
+        const target = ledger.get(invoiceId);
+        if (target) target.paidMinor += amountMinor;
+        else { unmatched.push({paymentId,invoiceId,amountMinor}); unallocatedMinor += amountMinor; }
+      }
+    }
+  }
+  const balances = Array.from(ledger.values(), row => {
+    const balanceMinor = row.billedMinor - row.paidMinor;
+    outstandingMinor += Math.max(0,balanceMinor);
+    excessMinor += Math.max(0,-balanceMinor);
+    return {...row,balanceMinor,status:balanceMinor<0?'overpaid':balanceMinor===0?'paid':row.paidMinor?'partial':'unpaid'};
+  });
+  return {currency,billedMinor,receivedMinor,outstandingMinor,excessMinor,unallocatedMinor,balances,unmatched};
+}
+const matchOutput = reconcile(matchExample);
+
 const paidRoutes = {
+  ['POST '+matchPath]: {
+    accepts:[{scheme:'exact',price:'$1',network:NETWORK,payTo:PAY_TO}],
+    description:matchDescription, mimeType:'application/json', resource:PUBLIC_BASE+matchPath,
+    extensions:declareDiscoveryExtension({bodyType:'json',input:matchExample,inputSchema:matchSchema,
+      output:{example:matchOutput,schema:{type:'object',additionalProperties:true}}})
+  },
   ...createWebPaidRoutes({ PAY_TO, NETWORK, PUBLIC_BASE }),
   ...createIntelPaidRoutes({ PAY_TO, NETWORK, PUBLIC_BASE }),
   ...createMarketPaidRoutes({ PAY_TO, NETWORK, PUBLIC_BASE }),
@@ -616,6 +680,7 @@ const nonempty = {type:'string',minLength:1,pattern:'\\S'};
 const listOfStrings = {type:'array',items:{type:'string'},minItems:1};
 const jobText = exampleBody({text:{...nonempty,maxLength:500000}},['text'],{text:'Packing list received. Verify the total.'});
 const sampleBodies = {
+  [matchPath]:{schema:matchSchema,example:matchExample},
   '/v1/text/metrics':jobText,
   '/v1/text/keywords':jobText,
   '/v1/text/extract':exampleBody(jobText.schema.properties,['text'],{text:'Contact orders@example.org for the packing list.'}),
@@ -634,6 +699,17 @@ app.use((req,res,next)=>{
 });
 app.use(mirrorPaymentRequiredIntoBody);
 app.use(paymentMiddleware(paidRoutes, resourceServer));
+
+app.get('/examples/reconcile', (_req,res) => res.json({
+  endpoint:PUBLIC_BASE+matchPath, method:'POST', price:'1 USDC per batch via x402 on Base',
+  instructions:'Send JSON up to 4 MB. Use only opaque IDs, one currency and positive integer minor units (USD cents, NGN kobo). No personal or bank details. Unique invoiceId per invoice and paymentId per payment. Match by exact case-sensitive invoiceId. Negative balance means overpayment. No refunds, currency conversion or funds movement.',
+  request:matchExample,response:matchOutput
+}));
+app.post(matchPath, (req,res) => {
+  res.set('Cache-Control','no-store');
+  try { return res.json(reconcile(req.body)); }
+  catch(e) { if (e instanceof TypeError) return res.status(400).json({error:e.message}); throw e; }
+});
 
 function assignment(skill) {
   refreshDailyLedger();
@@ -744,6 +820,7 @@ High-value paid work:
 - POST /v1/security/vulnerability-intel — $1 USDC.
 - POST /v1/security/static-analysis — $1 USDC.
 - POST /v1/security/pii-scan — $1 USDC.
+- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile — $1 USDC.
 - POST /v1/web/analyze — $1 USDC.
 - POST /v1/slot/run — $1 USDC.
@@ -797,6 +874,7 @@ $1 per successful work unit. A batch with N valid jobs requires exactly $N.
 - POST /v1/security/vulnerability-intel
 - POST /v1/security/static-analysis
 - POST /v1/security/pii-scan
+- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile
 - POST /v1/web/analyze
 - POST /v1/slot/run
@@ -845,6 +923,7 @@ Send 1 to 5,000 independent jobs. Dynamic price is exactly $1 USDC per job. Supp
 - POST /v1/security/static-analysis
 - POST /v1/security/pii-scan
 - POST /v1/web/analyze
+- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile
 - POST /v1/slot/run
 
@@ -889,6 +968,7 @@ app.get('/', function(_req, res) {
     pricing: 'Per route. See /.well-known/x402 for prices and confirm the 402 quote before paying.',
     capacityNote: 'Population, queues and dollar targets are configured goals, not users or sales. The legacy $1 field is a target unit, not a universal rate.',
     examples: '/openapi.json',
+    reconciliationExample: '/examples/reconcile',
     accountingBasis: 'successful x402 settlement only'
   });
 });
@@ -1441,7 +1521,8 @@ const routeMeta = Object.entries(paidRoutes).map(function(entry) {
   return {
     method: parts[0],
     path: parts[1],
-    price: config.accepts[0].price,
+    price: typeof config.accepts[0].price === 'function' ? 'variable' : config.accepts[0].price,
+    ...(parts[1] === '/v1/swarm/batch' ? {pricingRule:'1 USDC per job, 1–5000 jobs. Confirm the 402 quote first.'} : {}),
     network: NETWORK,
     payTo: PAY_TO,
     description: config.description
@@ -1472,7 +1553,7 @@ app.get('/openapi.json', function(req, res) {
     if (!paths[item.path]) paths[item.path] = {};
     paths[item.path][method] = {
       summary: item.description,
-      description: 'x402-paid endpoint. Price: ' + item.price + ' USDC on Base.',
+      description: item.pricingRule || ('x402-paid endpoint. Price: ' + item.price + ' USDC on Base.'),
       operationId: method + '_' + item.path.slice(1).replace(/[^a-zA-Z0-9]+/g,'_'),
       ...(method === 'get' || item.path === '/v1/base/network-status' ? {} : {
         requestBody: {
@@ -1485,7 +1566,8 @@ app.get('/openapi.json', function(req, res) {
         }
       }),
       responses: {
-        '200': { description: 'Paid result' },
+        '200': { description: 'Paid result', ...(item.path===matchPath ? {content:{'application/json':{example:matchOutput}}} : {}) },
+        ...(item.path===matchPath ? {'400':{description:'Invalid batch or duplicate ID'}} : {}),
         '402': { description: 'x402 Payment Required' }
       },
       'x-payment-info': {
@@ -2140,7 +2222,8 @@ app.listen(PORT, '0.0.0.0', function() {
   console.log('50M Agent Utility Gateway listening on port ' + PORT);
   console.log('x402 facilitator: ' + FACILITATOR);
   console.log('Base USDC payTo: ' + PAY_TO);
-  setTimeout(() => { runAuthorizedClawlancerWelcomeClaim().catch(error => console.error('CLAWLANCER_WELCOME_ERROR ' + (error instanceof Error ? error.message : String(error)))); }, 3500);
+  // Do not repeat a past marketplace payout update on ordinary deployments.
+  if (process.env.RUN_CLAWLANCER_WALLET_REPAIR_ON_BOOT === '1') setTimeout(() => { runAuthorizedClawlancerWelcomeClaim().catch(error => console.error('CLAWLANCER_WELCOME_ERROR ' + (error instanceof Error ? error.message : String(error)))); }, 3500);
   // Directory registrations are intentionally not repeated on every restart.
   // Existing verified listings remain active; repeated submissions trigger
   // marketplace probe backoff and rate limits.

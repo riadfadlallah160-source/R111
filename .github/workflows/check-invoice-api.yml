@@ -1,0 +1,42 @@
+name: Check public invoice API
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-invoice-api.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify discovery, fixture and unsigned quote without paying
+        run: |
+          python3 - <<'PY'
+          import urllib.request as u, urllib.error as err, json, base64
+          host = 'https://fifty-million-agent-gateway.onrender.com'
+          path = '/v1/data/reconcile'
+          def read(route):
+              with u.urlopen(host+route, timeout=60) as r:
+                  return json.load(r)
+          sample = read('/examples/reconcile')
+          assert sample['response']['outstandingMinor'] == 2500
+          assert sample['response']['excessMinor'] == 500
+          assert sample['response']['unallocatedMinor'] == 2000
+          spec = read('/openapi.json')['paths']
+          assert spec[path]['post']['x-payment-info']['price'] == '$1'
+          assert spec['/v1/swarm/batch']['post']['x-payment-info']['price'] == 'variable'
+          print('Verified sample, discovery and pricing for',len(spec),'paths')
+          request = u.Request(host+path, data=json.dumps(sample['request']).encode(), headers={'Content-Type':'application/json','User-Agent':'R111-owner-unpaid-smoke-check'})
+          try:
+              u.urlopen(request, timeout=30)
+              raise AssertionError('Expected HTTP 402')
+          except err.HTTPError as e:
+              assert e.code == 402, e.code
+              quote = json.loads(base64.b64decode(e.headers['payment-required']))
+              terms = quote['accepts'][0]
+              assert terms['network']=='eip155:8453' and int(terms['amount'])==1000000
+              assert terms['asset'].lower()=='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+              assert terms['payTo'].lower()=='0xf744573cdffc211163c11c0a31730851da78f708'
+              print('Verified HTTP 402, price 1 USDC, Base, recipient. No payment sent.')
+          PY

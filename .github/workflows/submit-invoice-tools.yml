@@ -1,31 +1,26 @@
 name: Submit public invoice APIs to YourAITools
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/submit-invoice-tools.yml']
 permissions: {}
 jobs:
   submit:
-    if: github.event.head_commit.message == 'List both invoice APIs via free YourAITools screening'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Check invoice directory status without re-submitting'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Submit public gateway metadata once, no paid review
+      - name: Check public listing statuses only
         run: |
           python3 - <<'PY'
-          import json, urllib.request as u, urllib.error
-          url='https://fifty-million-agent-gateway.onrender.com'
-          catalog=json.load(u.urlopen(url+'/.well-known/x402',timeout=25))
-          assert catalog['payTo'].lower()=='0xf744573cdfFC211163c11c0a31730851Da78f708'.lower()
-          resources=[dict(path=item['path'],method='POST',price=item['price']) for item in catalog['resources'] if item['path'] in ['/v1/data/reconcile','/v1/data/three-way-match']]
-          assert len(resources)==2 and {r['price'] for r in resources}=={'$10','$1'}
-          info=dict(name='Black Swan Invoice Checks',url=url,payTo=catalog['payTo'],category='data',description='Match invoices to purchase orders and receipts, or reconcile invoices to payments. Structured reports in minor units with split payments and partial receipts supported.',manifest=dict(type='x402',resources=resources))
-          req=u.Request('https://api.youraitools.co/listing/v1/submit',data=json.dumps(info).encode(),headers={'Content-Type':'application/json','User-Agent':'BlackSwan-Provider/1.0'})
-          try:
-              with u.urlopen(req,timeout=35) as r:
-                  reply=json.load(r)
-                  print('Directory status',r.status,{k:reply.get(k) for k in ['id','status','slug','poll_after_seconds']})
-          except urllib.error.HTTPError as e:
-              print('Directory status',e.code,repr(e.read(250)))
-              raise
+          import urllib.request as u,json
+          for url in ['https://api.youraitools.co/listing/v1/submit/sub_d6papxxxtx','https://402index.io/api/v1/services/4dbac1b4-f058-48ac-bffd-eec5d00c37e0']:
+              try:
+                  with u.urlopen(url,timeout=20) as r:
+                      info=json.load(r)
+                      item=info.get('service',info)
+                      print('Directory status',r.status,{k:item.get(k) for k in ['name','status','slug','url','price_usd','reason','health_status']})
+              except Exception as e:
+                  print('Directory status error',str(e)[:120])
           PY

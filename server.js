@@ -802,6 +802,16 @@ app.use((req,res,next)=>{
 app.use(mirrorPaymentRequiredIntoBody);
 app.use(paymentMiddleware(paidRoutes, resourceServer));
 
+app.get(auditPath,(req,res)=>{
+  res.vary('Accept');
+  if (req.accepts(['json','html']) === 'html') return res.redirect(302,'/invoice-check');
+  return res.json({
+    description:auditTitle,method:'POST',endpoint:auditDemo.endpoint,price:auditDemo.price,
+    instructions:'GET returns free documentation only. POST the sample request without payment to inspect the 402 quote first.',
+    limits:auditDemo.limits,example:PUBLIC_BASE+'/examples/three-way-match',
+    guide:PUBLIC_BASE+'/invoice-check',openapi:PUBLIC_BASE+'/openapi.json'
+  });
+});
 app.get('/examples/three-way-match',(_req,res)=>res.json(auditDemo));
 app.get('/invoice-check',(_req,res)=>{
   res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Three-way invoice matching | Black Swan</title>
@@ -815,7 +825,7 @@ app.get('/invoice-check',(_req,res)=>{
 <p>Check the delivery note for 10 units and confirm the $2 price change on the other 90. A late receipt or approved revision could explain either difference.</p>
 <a class="btn" href="/examples/three-way-match.csv">Download sample CSV</a><a href="/examples/three-way-match">Inspect both sample orders in JSON</a></section>
 <h2>10 USDC per batch</h2><p>Up to 10,000 combined rows or 4 MB, whichever comes first. Use one currency, whole quantities and pre-tax unit prices in minor units. Use opaque line IDs only. Omit personal and banking details. No PDF uploads, refunds or tax calculations.</p>
-<p>For developers using x402 on Base. Send the example request body to <code>POST /v1/data/three-way-match</code> without payment first. Review the 402 quote before authorizing a paid request. This page never signs or pays.</p>
+<p>Working with bank and ledger CSVs instead? <a href="https://black-swan-quote-engine.onrender.com/ledger-match.html?utm_source=invoice_check">Try the free Ledger Match example</a> before choosing the offline download.</p>\n<p>For developers using x402 on Base. Send the example request body to <code>POST /v1/data/three-way-match</code> without payment first. Review the 402 quote before authorizing a paid request. This page never signs or pays.</p>
 <a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
 });
 app.get('/examples/three-way-match.csv',(_req,res)=>res.attachment('example-orders.csv').type('text/csv').send(auditResult.csv));

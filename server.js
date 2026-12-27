@@ -1723,9 +1723,10 @@ app.get('/openapi.json', function(req, res) {
   res.json({
     openapi: '3.1.0',
     info: {
-      title: '50M Agent Utility Gateway',
+      title: 'Black Swan | Invoice Matching and Data APIs',
       version: '1.0.0',
-      description: 'Pay per request in Base USDC. Read the operation example and the HTTP 402 quote before paying. Only confirmed settlements count as revenue.'
+      description: 'Reconcile split payments against invoices ($1 per batch) or check purchase orders, goods receipts and invoices ($10 per batch). Up to 10,000 combined rows per batch. Also includes data profiling and web tools. Review the HTTP 402 quote before paying in Base USDC.',
+      contact: {name: 'Black Swan', url: 'https://fifty-million-agent-gateway.onrender.com/invoice-check', email: '50m-demand@agentmail.to'}
     },
     servers: [{ url: protocol + '://' + host }],
     paths: paths

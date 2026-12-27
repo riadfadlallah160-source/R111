@@ -815,16 +815,35 @@ app.get(auditPath,(req,res)=>{
 app.get('/examples/three-way-match',(_req,res)=>res.json(auditDemo));
 app.get('/invoice-check',(_req,res)=>{
   res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Three-way invoice matching | Black Swan</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#f3f4ee;color:#142e29;font:17px/1.5 system-ui}main{max-width:850px;padding:5vw 5%;margin:auto}header{font-weight:800;letter-spacing:2px;font-size:13px}h1{font:normal clamp(36px,6vw,63px)/1.02 Georgia;letter-spacing:-1px}section{padding:24px;background:white;border:1px solid #cfd9d0;border-radius:16px;margin:22px 0}b{font-size:31px}small{display:block;font-size:14px;color:#455e57}a{color:#065b4d}a.btn{display:inline-block;color:white;background:#095442;padding:12px 16px;border-radius:9px;text-decoration:none;margin:6px 10px 6px 0}code{overflow-wrap:anywhere}table{width:100%;text-align:left;border-collapse:collapse;font-size:15px}td,th{padding:9px 2px;border-bottom:1px solid #e2e9e1}th:last-child,td:last-child{text-align:right}</style>
+<style>*{box-sizing:border-box}body{margin:0;background:#f3f4ee;color:#142e29;font:17px/1.5 system-ui}main{max-width:850px;padding:5vw 5%;margin:auto}header{font-weight:800;letter-spacing:2px;font-size:13px}h1{font:normal clamp(36px,6vw,63px)/1.02 Georgia;letter-spacing:-1px}section{padding:24px;background:white;border:1px solid #cfd9d0;border-radius:16px;margin:22px 0}b{font-size:31px}small{display:block;font-size:14px;color:#455e57}a{color:#065b4d}a.btn{display:inline-block;color:white;background:#095442;padding:12px 16px;border-radius:9px;text-decoration:none;margin:6px 10px 6px 0}code{overflow-wrap:anywhere}table{width:100%;text-align:left;border-collapse:collapse;font-size:15px}td,th{padding:9px 2px;border-bottom:1px solid #e2e9e1}th:last-child,td:last-child{text-align:right}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px}label,button,summary{font:600 14px system-ui}input,textarea{display:block;margin-top:6px;width:100%;min-width:0;font:16px system-ui;padding:10px;border:1px solid #789890;border-radius:6px}output{display:block;background:#e6f5ed;padding:16px;border-radius:10px;font-size:24px;font-weight:700;margin-top:20px;overflow-wrap:anywhere}button{border:0;background:#095442;color:white;padding:11px;border-radius:7px;margin:9px 0;cursor:pointer}details{margin:15px 0}summary{cursor:pointer;color:#065b4d}.embed main>:not(#line){display:none}.embed main{padding:0}.embed section{margin:0}input:invalid{border-color:#a30}</style>
 <main><header>BLACK SWAN &nbsp; / &nbsp; ACCOUNTS PAYABLE</header>
 <h1>Did you get everything you were billed for?</h1>
 <p>Compare purchase orders, receipts and invoices in one API call. Get a CSV for your team and structured JSON for your software.</p>
-<section><small>WORKED EXAMPLE &nbsp; / &nbsp; USD</small><b>$450 to review</b>
+<section id="line"><small>FREE INVOICE CHECK • USD</small><h2>Try one order line</h2><p>Include all deliveries. Use whole units and pre-tax prices. Entries stay in this tab.</p>
+<form id="calc" autocomplete="off"><div class="grid"><label>Ordered<input required type="number" min="1" max="90000000" step="1" value="100"></label><label>Received<input required type="number" min="0" max="90000000" step="1" value="90"></label><label>Billed<input required type="number" min="1" max="90000000" step="1" value="100"></label><label>Order price per unit<input required type="number" min="0.01" max="900000" step="0.01" value="25"></label><label>Billed price per unit<input required type="number" min="0.01" max="900000" step="0.01" value="27"></label></div>
+<output id="answer" aria-live="polite"></output><button type="reset">Reset example</button> <button type="button" id="share">Copy example link</button></form>
+<small>Review unmatched billed units at invoice price plus price increases on matched units. Discounts do not offset missing units. Check records before acting.</small>
+<details><summary>Embed this tool on your site</summary><textarea aria-label="Embed HTML" readonly rows="5">&lt;iframe src="https://fifty-million-agent-gateway.onrender.com/invoice-check?embed=1" title="Invoice check" width="100%" height="840" loading="lazy"&gt;&lt;/iframe&gt;</textarea></details>
+<a href="/invoice-check#batch" target="_blank" rel="noopener">Check batches with the 10 USDC API ↗</a></section>
+<script>
+const form=document.getElementById('calc'),out=document.getElementById('answer'),share=document.getElementById('share');
+if(new URLSearchParams(location.search).get('embed')==='1')document.body.classList.add('embed');
+const usd=n=>(n/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
+function check(){
+if(!form.checkValidity()){out.textContent='Use whole quantities and prices to the nearest cent. Only receipts may be zero.';return}
+const [o,r,b,p,q]=Array.from(form.querySelectorAll('input'),(e,i)=>i<3?e.valueAsNumber:Math.round(e.valueAsNumber*100));
+const m=Math.min(o,r,b),qty=(b-m)*q,d=m*(q-p);
+out.textContent=usd(qty+Math.max(0,d))+' to review';
+const sub=document.createElement('small');sub.textContent=(b-m)+' unmatched units ('+usd(qty)+') · '+usd(d)+' price difference on '+m+' matched units';out.append(sub);
+}
+form.oninput=check;form.onreset=()=>setTimeout(check,0);form.onsubmit=e=>e.preventDefault();check();
+share.onclick=async()=>{const url=location.origin+'/invoice-check?utm_source=peer&utm_medium=shared_link#line';try{await navigator.clipboard.writeText(url);share.textContent='Link copied without your numbers'}catch{window.prompt('Copy the example link',url)}};
+</script><section><small>WORKED EXAMPLE &nbsp; / &nbsp; USD</small><b>$450 to review</b>
 <p>A supplier billed 100 units at $27 each. The order says $25 and two deliveries total 90 units.</p>
 <table><tr><th>Check</th><th>Calculation</th><th>Amount</th></tr><tr><td>Invoice</td><td>100 × $27</td><td>$2,700</td></tr><tr><td>Received at PO price</td><td>90 × $25</td><td>$2,250</td></tr><tr><td>Difference</td><td>$270 + $180</td><td>$450</td></tr></table>
 <p>Check the delivery note for 10 units and confirm the $2 price change on the other 90. A late receipt or approved revision could explain either difference.</p>
 <a class="btn" href="/examples/three-way-match.csv">Download sample CSV</a><a href="/examples/three-way-match">Inspect both sample orders in JSON</a></section>
-<h2>10 USDC per batch</h2><p>Up to 10,000 combined rows or 4 MB, whichever comes first. Use one currency, whole quantities and pre-tax unit prices in minor units. Use opaque line IDs only. Omit personal and banking details. No PDF uploads, refunds or tax calculations.</p>
+<h2 id="batch">10 USDC per batch</h2><p>Up to 10,000 combined rows or 4 MB, whichever comes first. Use one currency, whole quantities and pre-tax unit prices in minor units. Use opaque line IDs only. Omit personal and banking details. No PDF uploads, refunds or tax calculations.</p>
 <p>Working with bank and ledger CSVs instead? <a href="https://black-swan-quote-engine.onrender.com/ledger-match.html?utm_source=invoice_check">Try the free Ledger Match example</a> before choosing the offline download.</p>\n<p>For developers using x402 on Base. Send the example request body to <code>POST /v1/data/three-way-match</code> without payment first. Review the 402 quote before authorizing a paid request. This page never signs or pays.</p>
 <a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
 });

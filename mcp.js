@@ -42,7 +42,31 @@ function errorResult(message) {
   };
 }
 
-const tools = [
+const fields = {
+  ordered:'Units ordered',received:'Total units received, including partial deliveries',billed:'Units invoiced',
+  orderUnitMinor:'Order price per unit in minor units',invoiceUnitMinor:'Invoice price per unit in the same minor units'
+};
+const lineTool = {
+  name:'check_invoice_line',
+  description:'Free three-way check of one purchase order line against total receipts and one invoice. Supply five numbers only, no identifying data. Returns quantity and price discrepancies in minor units. Excludes tax, freight, returns and credits. No payment or approval.',
+  inputSchema:{type:'object',properties:Object.fromEntries(Object.entries(fields).map(([k,description])=>[k,{type:'integer',minimum:k==='received'?0:1,maximum:90000000,description}])),required:Object.keys(fields),additionalProperties:false},
+  annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
+};
+function checkLine(a) {
+  if(!a||Object.keys(a).length!==5||!Object.keys(fields).every(k=>Number.isSafeInteger(a[k])&&a[k]>=(k==='received'?0:1)&&a[k]<=90000000))
+    return errorResult('Use only the five integer fields. Values must be 1 to 90000000, except received may be zero.');
+  const {ordered,received,billed,orderUnitMinor:p,invoiceUnitMinor:q}=a;
+  const matched=Math.min(ordered,received,billed);
+  const quantityReviewMinor=(billed-matched)*q;
+  const priceDifferenceMinor=matched*(q-p);
+  return jsonResult({billedMinor:billed*q,matchedUnits:matched,billedAboveOrder:Math.max(0,billed-ordered),
+    billedAboveReceipts:Math.max(0,billed-received),quantityReviewMinor,priceDifferenceMinor,
+    reviewMinor:quantityReviewMinor+Math.max(0,priceDifferenceMinor),
+    note:'Quantity flags can overlap. Review counts unmatched units once plus price increases on matched units. A negative price difference is a discount. Verify records before drawing conclusions.',
+    batch:{guide:'https://fifty-million-agent-gateway.onrender.com/invoice-check',price:'10 USDC for up to 10000 combined rows via x402. No payment made.'}});
+}
+
+const tools = [lineTool,
   {
     name: 'crypto_price',
     description: 'Get the live USD spot price of a cryptocurrency by CoinGecko asset id.',
@@ -108,6 +132,7 @@ const tools = [
 ];
 
 async function callTool(name, args) {
+  if (name === lineTool.name) return checkLine(args);
   if (name === 'crypto_price') {
     const id = String(args?.id || '').trim().toLowerCase();
     if (!/^[a-z0-9-]{2,80}$/.test(id)) return errorResult('A valid CoinGecko asset id is required.');
@@ -199,7 +224,7 @@ export function registerMcpRoutes(app, auditDemo) {
   }] : tools;
   app.get('/mcp', (_req, res) => {
     res.json({
-      name: '50M Swarm MCP',
+      name: 'Black Swan Invoice Checks and Data Tools',
       transport: 'streamable-http-jsonrpc',
       endpoint: '/mcp',
       tools: catalog.map(t => t.name)
@@ -219,7 +244,7 @@ export function registerMcpRoutes(app, auditDemo) {
         result: {
           protocolVersion,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: '50M Swarm MCP', version: '1.0.0' }
+          serverInfo: { name: 'Black Swan Invoice Checks and Data Tools', version: '1.1.0' }
         }
       });
     }

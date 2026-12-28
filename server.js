@@ -888,7 +888,27 @@ share.onclick=async()=>{const url=location.origin+'/invoice-check?utm_source=pee
 <a class="btn" href="/examples/three-way-match.csv">Download sample CSV</a><a href="/examples/three-way-match">Inspect both sample orders in JSON</a></section>
 <h2 id="batch">10 USDC per batch</h2><p>Up to 10,000 combined rows or 4 MB, whichever comes first. Use one currency, whole quantities and pre-tax unit prices in minor units. Use opaque line IDs only. Omit personal and banking details. No PDF uploads, refunds or tax calculations.</p>
 <p>Working with bank and ledger CSVs instead? <a href="https://black-swan-quote-engine.onrender.com/ledger-match.html?utm_source=invoice_check">Try the free Ledger Match example</a> before choosing the offline download.</p>\n<p>For developers using x402 on Base. Send the example request body to <code>POST /v1/data/three-way-match</code> without payment first. Review the 402 quote before authorizing a paid request. This page never signs or pays.</p>
-<p>Checking invoice arithmetic? <a href="/examples/invoice-lines">Preview a batch of up to 1,000 lines</a> · 1 USDC per API call. The example is free.</p><a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
+<details id="lines" open><summary>Invoice checks for developers · 1 USDC per batch</summary>
+<p>Compare quantity × unit price with the billed amount for up to 1,000 lines. Four units at $2.50 billed as $11.00 produce a $1.00 difference for review.</p>
+<p>Try the sample below. It sends only the two fictional rows shown in the API example. No wallet or payment is required for a quote.</p>
+<button id="lineQuote" type="button">Get a free API quote</button><p id="quoteResult" role="status"></p>
+<a href="https://fifty-million-agent-gateway.onrender.com/examples/invoice-lines" target="_blank" rel="noopener">Request format and example result ↗</a>
+<p>For a paid report, use an x402 client to POST the JSON to <code style="overflow-wrap:anywhere">https://fifty-million-agent-gateway.onrender.com/v1/data/invoice-lines</code>. Check the price and recipient before authorizing USDC on Base. Use anonymous line IDs and integer minor units. Exclude taxes and discounts.</p></details>
+<script>
+document.getElementById('lineQuote').onclick=async function(){
+ const status=document.getElementById('quoteResult');
+ this.disabled=true;status.textContent='Requesting a quote…';
+ try{
+ const r=await fetch('/v1/data/invoice-lines',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(60000),body:JSON.stringify({lines:[{id:'A1',quantity:12,unitMinor:325,totalMinor:3900},{id:'A2',quantity:4,unitMinor:250,totalMinor:1100}]})});
+ const quote=await r.json();
+ const offer=quote.accepts?.find(a=>a.network==='eip155:8453'&&String(a.amount)==='1000000'&&a.asset?.toLowerCase()==='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
+ if(r.status!==402||!offer)throw Error();
+ status.textContent='Live quote received · 1 USDC on Base for up to 1,000 lines. No payment made.';
+ }catch{status.textContent='Quote unavailable. See the example below or request a quote using an x402 client. No payment made.'}
+ finally{this.disabled=false}
+}
+</script>
+<a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
 });
 app.get('/examples/three-way-match.csv',(_req,res)=>res.attachment('example-orders.csv').type('text/csv').send(auditResult.csv));
 app.post(auditPath,(req,res)=>{

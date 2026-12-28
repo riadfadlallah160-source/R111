@@ -481,7 +481,36 @@ const auditDemo={
   request:auditSample,response:auditResult
 };
 
+const lineBatchPath='/v1/data/invoice-lines';
+const lineBatchExample={lines:[{id:'A1',quantity:12,unitMinor:325,totalMinor:3900},{id:'A2',quantity:4,unitMinor:250,totalMinor:1100}]};
+const lineBatchSchema={type:'object',additionalProperties:false,required:['lines'],properties:{lines:{
+ type:'array',minItems:1,maxItems:1000,items:{type:'object',additionalProperties:false,required:['id','quantity','unitMinor','totalMinor'],properties:{
+ id:{type:'string',pattern:'^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$'},quantity:{type:'integer',minimum:0,maximum:999999},
+ unitMinor:{type:'integer',minimum:0,maximum:1000000000},totalMinor:{type:'integer',minimum:0,maximum:999999999999999}
+ }}}}};
+function checkInvoiceLines(body){
+ const rows=body?.lines;
+ if(!Array.isArray(rows)||rows.length<1||rows.length>1000||Object.keys(body).length!==1) throw new TypeError('Send only lines, an array of 1 to 1000 items.');
+ const seen=new Set(),exceptions=[];
+ const valid=(n,max)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
+ for (const [i,row] of rows.entries()){
+   const {id,quantity,unitMinor,totalMinor}=row||{};
+   if(typeof id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$/.test(id)||seen.has(id)||Object.keys(row).length!==4||
+      !valid(quantity,999999)||!valid(unitMinor,1000000000)||!valid(totalMinor,999999999999999)) throw new TypeError('Invalid fields or duplicate ID at lines['+i+']. See /examples/invoice-lines.');
+   seen.add(id);
+   const expectedMinor=quantity*unitMinor;
+   if(totalMinor!==expectedMinor)exceptions.push({row:i+1,id,expectedMinor,totalMinor,differenceMinor:totalMinor-expectedMinor});
+ }
+ return {checked:rows.length,matched:rows.length-exceptions.length,review:exceptions.length,exceptions};
+}
+const lineBatchOutput=checkInvoiceLines(lineBatchExample);
 const paidRoutes = {
+  ['POST '+lineBatchPath]:{
+    accepts:[{scheme:'exact',price:'$1',network:NETWORK,payTo:PAY_TO}],
+    description:'Check 1–1000 invoice lines for arithmetic discrepancies. Quantity times unit price vs billed total before tax and discounts. Returns exception rows and signed differences in minor units. 1 USDC per batch.',
+    mimeType:'application/json',resource:PUBLIC_BASE+lineBatchPath,
+    extensions:declareDiscoveryExtension({bodyType:'json',input:lineBatchExample,inputSchema:lineBatchSchema,output:{example:lineBatchOutput,schema:{type:'object',additionalProperties:true}}})
+  },
   ['POST '+auditPath]: {
     accepts:[{scheme:'exact',price:'$10',network:NETWORK,payTo:PAY_TO}],
     description:auditTitle,mimeType:'application/json',resource:PUBLIC_BASE+auditPath,
@@ -781,6 +810,7 @@ const nonempty = {type:'string',minLength:1,pattern:'\\S'};
 const listOfStrings = {type:'array',items:{type:'string'},minItems:1};
 const jobText = exampleBody({text:{...nonempty,maxLength:500000}},['text'],{text:'Packing list received. Verify the total.'});
 const sampleBodies = {
+  [lineBatchPath]:{schema:lineBatchSchema,example:lineBatchExample},
   [auditPath]:{schema:auditSchema,example:auditSample},
   [matchPath]:{schema:matchSchema,example:matchExample},
   '/v1/text/metrics':jobText,
@@ -799,9 +829,22 @@ app.use((req,res,next)=>{
   }
   next();
 });
+app.get('/examples/invoice-lines',(_req,res)=>res.json({
+ endpoint:PUBLIC_BASE+lineBatchPath,method:'POST',price:'1 USDC per batch on Base via x402',
+ instructions:'Use unique opaque line IDs and integer quantities. Use the same minor unit throughout. Exclude tax and discounts. Positive difference means billed above quantity times unit price. Review discrepancies before acting. Never send names, bank details or original invoice documents. Send an unsigned request for a 402 quote before authorizing payment.',
+ schema:lineBatchSchema,request:lineBatchExample,response:lineBatchOutput
+}));
+app.post(lineBatchPath,(req,res,next)=>{
+ res.set('Cache-Control','no-store');
+ if(req.path!==lineBatchPath)return res.sendStatus(404);
+ try {res.locals.lineReport=checkInvoiceLines(req.body)}
+ catch(e){if(e instanceof TypeError)return res.status(400).json({error:e.message});return next(e)}
+ next();
+});
 app.use(mirrorPaymentRequiredIntoBody);
 app.use(paymentMiddleware(paidRoutes, resourceServer));
 
+app.post(lineBatchPath,(_req,res)=>res.json(res.locals.lineReport));
 app.get(auditPath,(req,res)=>{
   res.vary('Accept');
   if (req.accepts(['json','html']) === 'html') return res.redirect(302,'/invoice-check');
@@ -845,7 +888,7 @@ share.onclick=async()=>{const url=location.origin+'/invoice-check?utm_source=pee
 <a class="btn" href="/examples/three-way-match.csv">Download sample CSV</a><a href="/examples/three-way-match">Inspect both sample orders in JSON</a></section>
 <h2 id="batch">10 USDC per batch</h2><p>Up to 10,000 combined rows or 4 MB, whichever comes first. Use one currency, whole quantities and pre-tax unit prices in minor units. Use opaque line IDs only. Omit personal and banking details. No PDF uploads, refunds or tax calculations.</p>
 <p>Working with bank and ledger CSVs instead? <a href="https://black-swan-quote-engine.onrender.com/ledger-match.html?utm_source=invoice_check">Try the free Ledger Match example</a> before choosing the offline download.</p>\n<p>For developers using x402 on Base. Send the example request body to <code>POST /v1/data/three-way-match</code> without payment first. Review the 402 quote before authorizing a paid request. This page never signs or pays.</p>
-<a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
+<p>Checking invoice arithmetic? <a href="/examples/invoice-lines">Preview a batch of up to 1,000 lines</a> · 1 USDC per API call. The example is free.</p><a href="/openapi.json">OpenAPI specification</a> · <a href="/examples/reconcile">Only matching payments to invoices? See the 1 USDC option</a></main></html>`);
 });
 app.get('/examples/three-way-match.csv',(_req,res)=>res.attachment('example-orders.csv').type('text/csv').send(auditResult.csv));
 app.post(auditPath,(req,res)=>{
@@ -975,7 +1018,7 @@ High-value paid work:
 - POST /v1/security/static-analysis — $1 USDC.
 - POST /v1/security/pii-scan — $1 USDC.
 - POST /v1/data/three-way-match — $10 per batch for PO, receipt and invoice checks. See /examples/three-way-match for a free request and CSV report.
-- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
+- POST /v1/data/invoice-lines — check up to 1,000 invoice lines for arithmetic errors, $1 per batch. Free example at /examples/invoice-lines\n- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile — $1 USDC.
 - POST /v1/web/analyze — $1 USDC.
 - POST /v1/slot/run — $1 USDC.
@@ -1030,7 +1073,7 @@ $1 per successful work unit. A batch with N valid jobs requires exactly $N.
 - POST /v1/security/static-analysis
 - POST /v1/security/pii-scan
 - POST /v1/data/three-way-match — $10 per batch for PO, receipt and invoice checks. See /examples/three-way-match for a free request and CSV report.
-- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
+- POST /v1/data/invoice-lines — check up to 1,000 invoice lines for arithmetic errors, $1 per batch. Free example at /examples/invoice-lines\n- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile
 - POST /v1/web/analyze
 - POST /v1/slot/run
@@ -1080,7 +1123,7 @@ Send 1 to 5,000 independent jobs. Dynamic price is exactly $1 USDC per job. Supp
 - POST /v1/security/pii-scan
 - POST /v1/web/analyze
 - POST /v1/data/three-way-match — $10 per batch for PO, receipt and invoice checks. See /examples/three-way-match for a free request and CSV report.
-- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
+- POST /v1/data/invoice-lines — check up to 1,000 invoice lines for arithmetic errors, $1 per batch. Free example at /examples/invoice-lines\n- POST /v1/data/reconcile — match invoices and payments, $1 per batch. Free example at /examples/reconcile.
 - POST /v1/data/profile
 - POST /v1/slot/run
 
@@ -1125,7 +1168,7 @@ app.get('/', function(_req, res) {
     pricing: 'Per route. See /.well-known/x402 for prices and confirm the 402 quote before paying.',
     capacityNote: 'Population, queues and dollar targets are configured goals, not users or sales. The legacy $1 field is a target unit, not a universal rate.',
     examples: '/openapi.json',
-    threeWayMatch: '/invoice-check',
+    invoiceLineExample:'/examples/invoice-lines',threeWayMatch: '/invoice-check',
     reconciliationExample: '/examples/reconcile',
     accountingBasis: 'successful x402 settlement only'
   });
@@ -1725,7 +1768,7 @@ app.get('/openapi.json', function(req, res) {
       }),
       responses: {
         '200': { description: 'Paid result', ...(item.path===auditPath ? {content:{'application/json':{example:auditResult}}} : {}), ...(item.path===matchPath ? {content:{'application/json':{example:matchOutput}}} : {}) },
-        ...([matchPath,auditPath].includes(item.path) ? {'400':{description:'Invalid batch or duplicate ID'}} : {}),
+        ...([lineBatchPath,matchPath,auditPath].includes(item.path) ? {'400':{description:'Invalid batch or duplicate ID'}} : {}),
         '402': { description: 'x402 Payment Required' }
       },
       'x-payment-info': {

@@ -6,8 +6,23 @@ A vendor invoices 100 units at $27. The purchase order says $25 and the receivin
 
 | Task | Price per batch on Base | Request and response |
 | --- | ---: | --- |
+| Check arithmetic on up to 1,000 invoice lines | 1 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/invoice-lines) |
 | Match purchase orders, receipts and invoices | 10 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/three-way-match) |
 | Match invoices to payments | 1 USDC | [Inspect JSON](https://fifty-million-agent-gateway.onrender.com/examples/reconcile) |
+
+## Check invoice arithmetic
+
+[Get a free quote](https://fifty-million-agent-gateway.onrender.com/invoice-check?utm_source=github&utm_medium=readme#lines) using two fictional lines. The second bills $11 for four units at $2.50. The report flags the $1 difference and identifies the source row.
+
+To preview the price without spending funds, run this unsigned request. Expect HTTP 402. For a paid report, review the amount and recipient in an x402 client before approving payment.
+
+```sh
+curl -i https://fifty-million-agent-gateway.onrender.com/v1/data/invoice-lines \
+  -H 'Content-Type: application/json' \
+  --data '{"lines":[{"id":"A1","quantity":12,"unitMinor":325,"totalMinor":3900},{"id":"A2","quantity":4,"unitMinor":250,"totalMinor":1100}]}'
+```
+
+Use unique anonymous line IDs, whole quantities and integer amounts in one minor unit such as cents. Exclude tax and discounts. Positive differences mean the bill exceeds quantity times unit price. The service checks arithmetic only.
 
 ## Compare bank and ledger CSV files offline
 
